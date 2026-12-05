@@ -51,13 +51,11 @@ def cg(K,b,preconditioner = None,x0 = None,tol = 1e-8,max_iter = None,backend = 
     Raises
     ------
     ValueError
-        If b is all zeros; for "jacobi", if the diagonal has the wrong
-        length or any entry that is zero, negative or NaN; for "ic0", if
-        the factorisation breaks down (a zero, negative or NaN diagonal
-        entry of L).
+        If backend is not "python" or "cpp";if b is all zeros; for 
+        "jacobi", if the diagonal has the wrong length or any entry that 
+        is zero, negative or NaN; for "ic0", if the factorisation breaks 
+        down (a zero, negative or NaN diagonal entry of L).
         
-        If backend is not "python" or "cpp"; if b is all zeros; ...
- 
     Warns
     -----
     UserWarning
