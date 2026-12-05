@@ -9,3 +9,5 @@ scratch*.py
 *.o
 build/
 *.pyd
+*.so
+.pytest_cache/
