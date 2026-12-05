@@ -1,5 +1,4 @@
 #pragma once
-#include <vector>
 #include <cstdint>
 
 void lower_triangle_count(const std::int64_t* indptr, const std::int64_t* indices,

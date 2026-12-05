@@ -1,6 +1,7 @@
 #include "kernels.hpp"
 #include <cmath>
 #include <unordered_map>
+#include <vector>
 
 void lower_triangle_count(const std::int64_t* indptr, const std::int64_t* indices, 
     const int n, std::int64_t* L_indptr)
