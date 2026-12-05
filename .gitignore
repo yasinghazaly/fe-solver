@@ -11,3 +11,4 @@ build/
 *.pyd
 *.so
 .pytest_cache/
+prof
