@@ -2,6 +2,7 @@
 import numpy as np 
 import warnings
 from fesolver import _kernels
+from types import SimpleNamespace
 
 def cg(K,b,preconditioner = None,x0 = None,tol = 1e-8,max_iter = None,backend = "python") :  
     """Solve K x = b by the preconditioned conjugate gradient method.
@@ -98,7 +99,7 @@ def cg(K,b,preconditioner = None,x0 = None,tol = 1e-8,max_iter = None,backend = 
         )
         M_inv = 1/M
            
-    elif preconditioner == "ic0" : 
+    elif preconditioner == "ic0" and backend == "python" : 
         M = None
         M_inv = None
         L = K.incomplete_cholesky()
@@ -113,6 +114,24 @@ def cg(K,b,preconditioner = None,x0 = None,tol = 1e-8,max_iter = None,backend = 
             )
         L_transposed = L.transpose()
         
+    elif preconditioner == "ic0" and backend == "cpp" : 
+        M = None
+        M_inv = None
+        L_indptr, L_indices, L_data = _kernels.lower_triangle(K.indptr,K.indices, K.data)
+        L_data =  _kernels.incomplete_cholesky(L_indptr, L_indices, L_data)
+        L_diagonal = L_data[L_indptr[1:] - 1]
+        bad = np.where(~(L_diagonal > 0))[0]
+        if len(bad) > 0:
+            raise ValueError(
+                f"IC(0) broke down: {len(bad)} diagonal entries of L are zero, "
+                f"negative or NaN (first rows: {bad[:5]}). This happens when a value "
+                f"under the square root goes negative. Check that K_ff is symmetric "
+                f"positive definite, or use the Jacobi preconditioner instead."
+            )
+        L_indptr_transposed,L_indices_transposed, L_data_transposed  = _kernels.transpose(L_indptr, L_indices, L_data)
+        L = SimpleNamespace(indptr = L_indptr , indices = L_indices, data = L_data)
+        L_transposed = SimpleNamespace(indptr = L_indptr_transposed , indices = L_indices_transposed, data = L_data_transposed)
+ 
     else : 
         L = None 
         L_transposed = None
