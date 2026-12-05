@@ -1,7 +1,6 @@
 """Preconditioned conjugate gradient solver for sparse symmetric systems."""
 import numpy as np 
 import warnings
-from fesolver import _kernels
 from types import SimpleNamespace
 
 def cg(K,b,preconditioner = None,x0 = None,tol = 1e-8,max_iter = None,backend = "python") :  
@@ -68,7 +67,8 @@ def cg(K,b,preconditioner = None,x0 = None,tol = 1e-8,max_iter = None,backend = 
     """
     if backend == "python" : 
         matvec = K.matvec
-    elif backend == "cpp" :     
+    elif backend == "cpp" :    
+        from fesolver import _kernels 
         matvec = lambda d : _kernels.matvec(K.indptr, K.indices, K.data, d)
     else : 
         raise ValueError(
@@ -210,6 +210,7 @@ def apply_preconditioner(L,L_transposed, r, M_inv, preconditioner = None, backen
             y = L.forward_solve(L,r)
             z = L.backward_solve(L_transposed,y)
         elif backend == "cpp" : 
+            from fesolver import _kernels
             y = _kernels.forward_solve(L.indptr,L.indices,L.data,r)
             z = _kernels.backward_solve(L_transposed.indptr,L_transposed.indices,L_transposed.data,y)
         else : 
