@@ -8,18 +8,19 @@ system K_ff u = F_rhs is solved by
 - a sparse direct solve (SciPy spsolve), used as the reference answer,
 - conjugate gradients with no preconditioner, Jacobi and IC(0), each run
   twice: with the pure-Python kernels and with the C++ kernels
-  (backend="cpp"), which replace the matrix-vector product and the IC(0)
-  triangular solves.
+  (backend="cpp"), which replace the matrix-vector product, the IC(0)
+  triangular solves and, for IC(0), the set-up (lower triangle,
+  factorisation and transpose).
 
 Solve time, CG iterations, storage of K_ff and the error of each answer
 against the reference are recorded. A second pass times each stage of the
-IC(0) path on its own, including one matvec and one forward plus backward
-solve in each backend, and checks for both backends that the stages add
-up to the measured IC(0) solve time.
+IC(0) path on its own, including the set-up and one matvec and one forward
+plus backward solve in each backend, and checks for both backends that the
+stages add up to the measured IC(0) solve time.
 
-Three tables are printed (Python backend, C++ backend with its speed-up
-and its gap to SciPy, stage breakdown) and three log-log plots are saved
-to docs/images/.
+Four tables are printed (Python backend, C++ backend with its speed-up
+and its gap to SciPy, IC(0) set-up stages, other stages) and three log-log
+plots are saved to docs/images/.
 The largest grid takes a few minutes; run from any directory with
 
     python examples/benchmark.py
@@ -83,6 +84,18 @@ def timed(function, *args):
     start = time.perf_counter()
     output = function(*args)
     return output, time.perf_counter() - start
+
+
+def averaged(function, *args):
+    """Call function(*args) REPEATS times; return the last result and the mean time in seconds.
+
+    Used for the C++ set-up stages, which take milliseconds on the small
+    grids and are too short to time reliably with one call.
+    """
+    start = time.perf_counter()
+    for _ in range(REPEATS):
+        output = function(*args)
+    return output, (time.perf_counter() - start) / REPEATS
 
 
 def relative_error(u, u_reference):
@@ -151,13 +164,18 @@ def compare_solvers(nx, ny):
 def stage_breakdown(nx, ny):
     """Time each stage of the IC(0) path on one grid.
 
-    Stages that run once per solve (element loop, CSR build, partitioning,
-    IC(0) factorisation, transpose) are timed once. Stages that run once
-    per CG iteration (one matvec, one forward plus backward solve) are
-    averaged over REPEATS calls, because a single call is too short to time
-    reliably, and are timed for both the Python and the C++ kernels on the
-    same arrays. The input vector is all ones: the cost depends on the
-    sparsity pattern, not on the values.
+    Stages that run once per solve in Python (element loop, CSR build,
+    partitioning, IC(0) factorisation, transpose) are timed once. The three
+    C++ set-up stages (lower triangle, factorisation, transpose) and the
+    stages that run once per CG iteration (one matvec, one forward plus
+    backward solve) are averaged over REPEATS calls, because a single call
+    is too short to time reliably. The matvec and the solve are timed for
+    both the Python and the C++ kernels on the same pattern; the input
+    vector is all ones, because the cost depends on the sparsity pattern,
+    not on the values. The vector arithmetic CG does outside the kernels
+    (dot products, updates, the residual norm) is timed on random vectors
+    as 'Vector Ops', once per iteration. It is the same in both backends
+    and, with the C++ kernels, is a large share of each iteration.
 
     Parameters
     ----------
@@ -167,9 +185,12 @@ def stage_breakdown(nx, ny):
     Returns
     -------
     dict
-        Grid name and the time of each stage in seconds. 'Matvec' and
-        'Solve' are the Python kernels, 'C++ Matvec' and 'C++ Solve' the
-        C++ ones.
+        Grid name and the time of each stage in seconds. 'IC(0) Factorisation'
+        (which includes forming the lower triangle), 'Transpose', 'Matvec'
+        and 'Solve' are the Python kernels; 'C++ Lower Triangle',
+        'C++ IC(0) Factorisation', 'C++ Transpose', 'C++ Matvec' and
+        'C++ Solve' the C++ ones. 'Vector Ops' is one iteration's vector
+        arithmetic in CG.
     """
     mesh = structured_quad8(LENGTH, HEIGHT, nx, ny)
     F, fixed_dofs = loads_and_supports(mesh)
@@ -181,6 +202,13 @@ def stage_breakdown(nx, ny):
     (K_ff, _, _, _), stages['Partitioning'] = timed(partition_csr, K, F, fixed_dofs)
     L, stages['IC(0) Factorisation'] = timed(K_ff.incomplete_cholesky)
     L_transposed, stages['Transpose'] = timed(L.transpose)
+
+    (L_indptr, L_indices, L_data), stages['C++ Lower Triangle'] = averaged(
+        _kernels.lower_triangle, K_ff.indptr, K_ff.indices, K_ff.data)
+    L_data, stages['C++ IC(0) Factorisation'] = averaged(
+        _kernels.incomplete_cholesky, L_indptr, L_indices, L_data)
+    L_transposed_cpp, stages['C++ Transpose'] = averaged(
+        _kernels.transpose, L_indptr, L_indices, L_data)
 
     x = np.ones(K_ff.n)
     start = time.perf_counter()
@@ -200,10 +228,21 @@ def stage_breakdown(nx, ny):
 
     start = time.perf_counter()
     for _ in range(REPEATS):
-        y = _kernels.forward_solve(L.indptr, L.indices, L.data, x)
-        _kernels.backward_solve(L_transposed.indptr, L_transposed.indices,
-                                L_transposed.data, y)
+        y = _kernels.forward_solve(L_indptr, L_indices, L_data, x)
+        _kernels.backward_solve(*L_transposed_cpp, y)
     stages['C++ Solve'] = (time.perf_counter() - start) / REPEATS
+
+    r, z, d, K_d = np.random.default_rng(0).standard_normal((4, K_ff.n))
+    b_norm = np.linalg.norm(x)
+    start = time.perf_counter()
+    for _ in range(REPEATS):
+        alpha = (r @ z) / (d @ K_d)
+        x_new = x + alpha * d
+        r_new = r - alpha * K_d
+        beta = (r_new @ z) / (r @ z)
+        d_new = z + beta * d
+        relative_residual = np.linalg.norm(r_new) / b_norm
+    stages['Vector Ops'] = (time.perf_counter() - start) / REPEATS
 
     return stages
 
@@ -211,12 +250,15 @@ def stage_breakdown(nx, ny):
 def check_breakdown(stages, result, rtol=0.2):
     """Check that the timed stages add up to the measured IC(0) solve times.
 
-    The predicted time is the one-off setup (factorisation and transpose)
-    plus the number of iterations times the cost of one iteration (one
-    matvec and one forward plus backward solve). It is formed twice, once
-    with the Python per-call times and the Python iteration count, and once
-    with the C++ ones. The vector updates and dot products inside CG are
-    not timed, so the prediction runs slightly low on small grids.
+    The predicted time is the one-off setup plus the number of iterations
+    times the cost of one iteration (one matvec, one forward plus backward
+    solve and the vector arithmetic of CG). The set-up is the factorisation
+    and transpose in Python, and the lower triangle, factorisation and
+    transpose in C++. It is formed twice, once with the Python per-call
+    times and the Python iteration count, and once with the C++ ones. The
+    vector arithmetic is the same in both. Loop overhead and the one-off
+    start-up of CG are not timed, so the prediction can run slightly low
+    on the smallest grid.
 
     Parameters
     ----------
@@ -230,10 +272,14 @@ def check_breakdown(stages, result, rtol=0.2):
     rtol : float, optional
         Relative tolerance. Defaults to 0.2.
     """
-    setup = stages['IC(0) Factorisation'] + stages['Transpose']
+    setups = {'': stages['IC(0) Factorisation'] + stages['Transpose'],
+              'C++ ': (stages['C++ Lower Triangle'] + stages['C++ IC(0) Factorisation']
+                       + stages['C++ Transpose'])}
     for prefix, suffix in [('', ''), ('C++ ', ' C++')]:
+        setup = setups[prefix]
         measured = result[f'IC(0){suffix} Time']
-        per_iteration = stages[f'{prefix}Matvec'] + stages[f'{prefix}Solve']
+        per_iteration = (stages[f'{prefix}Matvec'] + stages[f'{prefix}Solve']
+                         + stages['Vector Ops'])
         predicted = setup + result[f'IC(0){suffix} Iterations'] * per_iteration
         stages[f'{prefix}Predicted'] = predicted
         stages[f'{prefix}Ratio'] = predicted / measured
@@ -243,10 +289,11 @@ def check_breakdown(stages, result, rtol=0.2):
 def print_tables(results, breakdowns):
     """Print the solver comparison and the stage breakdown, one row per grid.
 
-    Three tables: the Python backend with the direct solvers and storage;
+    Five tables: the Python backend with the direct solvers and storage;
     the C++ backend with the speed-up of its IC(0) solve over the Python
-    one and its gap to SciPy (C++ IC(0) time / SciPy time); and the stage
-    breakdown with per-call kernel speed-ups and both stage checks.
+    one and its gap to SciPy (C++ IC(0) time / SciPy time); the IC(0)
+    set-up stages in both backends with the set-up speed-up; the other
+    stages; and the per-call kernel speed-ups with both stage checks.
     """
     def fmt(value):
         return '-' if value is None else f'{value:.3g}'
@@ -280,9 +327,22 @@ def print_tables(results, breakdowns):
                 if r[f'{k} Error'] is not None)
     print(f'Largest relative error against SciPy spsolve: {worst:.1e}')
 
-    keys = ['Element Loop', 'CSR Build', 'Partitioning', 'IC(0) Factorisation',
-            'Transpose', 'Matvec', 'C++ Matvec', 'Solve', 'C++ Solve']
-    print('\nStage breakdown (s); Matvec and Solve are per call')
+    setup_keys = ['IC(0) Factorisation', 'Transpose', 'C++ Lower Triangle',
+                  'C++ IC(0) Factorisation', 'C++ Transpose']
+    print('\nIC(0) set-up stages (s), once per solve; the set-up speed-up is '
+          '(Python factorisation + transpose) / (C++ lower triangle + factorisation + transpose)')
+    print(f"{'Grid':>7} " + ' '.join(f'{k:>{max(len(k), 8)}}' for k in setup_keys)
+          + f" {'Set-up speed-up':>15}")
+    for s in breakdowns:
+        python_setup = s['IC(0) Factorisation'] + s['Transpose']
+        cpp_setup = (s['C++ Lower Triangle'] + s['C++ IC(0) Factorisation']
+                     + s['C++ Transpose'])
+        print(f"{s['Grid']:>7} " + ' '.join(f'{fmt(s[k]):>{max(len(k), 8)}}' for k in setup_keys)
+              + f" {python_setup / cpp_setup:>14.1f}x")
+
+    keys = ['Element Loop', 'CSR Build', 'Partitioning', 'Matvec', 'C++ Matvec',
+            'Solve', 'C++ Solve', 'Vector Ops']
+    print('\nOther stages (s); Matvec, Solve and Vector Ops are per call or iteration')
     print(f"{'Grid':>7} " + ' '.join(f'{k:>{max(len(k), 8)}}' for k in keys))
     for s in breakdowns:
         print(f"{s['Grid']:>7} " + ' '.join(f'{fmt(s[k]):>{max(len(k), 8)}}' for k in keys))
