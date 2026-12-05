@@ -25,7 +25,6 @@ from fesolver.iterative import cg, apply_preconditioner
 STEEL = PlaneStressMaterial(209e9, 0.3)
 PRECONDITIONERS = [None, "jacobi", "ic0"]
 
-
 def dense_to_csr(A, symmetric_pattern=False):
     """CSR from a dense array, storing its non-zero entries.
 
@@ -40,7 +39,6 @@ def dense_to_csr(A, symmetric_pattern=False):
         mask = mask | mask.T
     rows, cols = np.nonzero(mask)
     return CSR(rows, cols, A[rows, cols], A.shape[0])
-
 
 @pytest.fixture(scope="module")
 def cantilever():
@@ -61,7 +59,6 @@ def cantilever():
     K_ff = dense_to_csr(K_dense[np.ix_(free, free)], symmetric_pattern=True)
     return K_csr, F, fixed, K_ff, F[free]
 
-
 @pytest.mark.parametrize("preconditioner", PRECONDITIONERS)
 def test_cg_backends_agree(cantilever, preconditioner):
     _, _, _, K_ff, b = cantilever
@@ -71,14 +68,12 @@ def test_cg_backends_agree(cantilever, preconditioner):
     assert np.allclose(hist_cpp[:20], hist_py[:20], rtol=1e-12, atol=0)
     assert np.allclose(x_cpp, x_py, rtol=0, atol=1e-10 * np.max(np.abs(x_py)))
 
-
 def test_python_is_the_default_backend(cantilever):
     _, _, _, K_ff, b = cantilever
     x_default, hist_default = cg(K_ff, b, preconditioner="ic0")
     x_py, hist_py = cg(K_ff, b, preconditioner="ic0", backend="python")
     assert np.array_equal(x_default, x_py)
     assert np.array_equal(hist_default, hist_py)
-
 
 def test_apply_ic0_backends_agree(cantilever):
     _, _, _, K_ff, _ = cantilever
@@ -88,7 +83,6 @@ def test_apply_ic0_backends_agree(cantilever):
     z_py = apply_preconditioner(L, LT, r, None, "ic0", backend="python")
     z_cpp = apply_preconditioner(L, LT, r, None, "ic0", backend="cpp")
     assert np.allclose(z_cpp, z_py, rtol=1e-12, atol=0)
-
 
 @pytest.mark.parametrize("preconditioner", PRECONDITIONERS)
 def test_sparse_solve_backends_agree(cantilever, preconditioner):
@@ -101,14 +95,17 @@ def test_sparse_solve_backends_agree(cantilever, preconditioner):
     assert np.allclose(u_cpp, u_py, rtol=0, atol=1e-10 * np.max(np.abs(u_py)))
     assert np.all(u_cpp[fixed] == 0.0)
 
-
 def test_unknown_backend_raises(cantilever):
     _, _, _, K_ff, b = cantilever
     with pytest.raises(ValueError, match="backend"):
         cg(K_ff, b, preconditioner="ic0", backend="fortran")
 
-
 def test_unknown_backend_raises_in_apply_preconditioner():
     L = dense_to_csr([[2.0, 0.0], [1.0, 3.0]])
     with pytest.raises(ValueError, match="backend"):
         apply_preconditioner(L, L.transpose(), np.ones(2), None, "ic0", backend="cuda")
+        
+def test_sparse_solve_unknown_backend_raises(cantilever):
+    K_csr, F, fixed, _, _ = cantilever
+    with pytest.raises(ValueError, match="backend"):
+        sparse_solve(K_csr, F, fixed, preconditioner="ic0", backend="fortran")
