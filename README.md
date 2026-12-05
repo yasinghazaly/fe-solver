@@ -198,7 +198,7 @@ g++ -O2 -Wall -Wextra -std=c++17 kernels.cpp test_kernels.cpp -o test_kernels
 ./test_kernels
 ```
 
-The test suite contains 198 tests and is run from the repository root:
+The test suite contains 199 tests and is run from the repository root:
 
 ```bash
 pytest
