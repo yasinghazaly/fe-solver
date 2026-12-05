@@ -319,7 +319,7 @@ def print_tables(results, breakdowns):
         speed_up = r['IC(0) Time'] / r['IC(0) C++ Time']
         gap = r['IC(0) C++ Time'] / r['SciPy Time']
         print(f"{r['Grid']:>7} {r['Free DOFs']:>9} {cols[0]:>13} {cols[1]:>13} "
-              f"{cols[2]:>13} {speed_up:>13.1f}x {gap:>11.0f}x")
+              f"{cols[2]:>13} {speed_up:>13.1f}x {gap:>11.1f}x")
 
     error_keys = ['Dense'] + [f'{name}{suffix}' for name, _ in CG_RUNS
                               for suffix, _ in BACKENDS]
