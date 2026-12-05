@@ -3,7 +3,7 @@
 
 `fe-solver` is a 2D plane-stress finite element package written in Python. It is built around the 8-node serendipity quadrilateral (Quad8), with the constant strain triangle (CST) included as a second element. The package covers the full chain of a linear elastic analysis: meshing, stiffness assembly, edge loads, solution, stress recovery, error norms and plotting.
 
-Two solution paths are provided. In the first, the stiffness matrix is stored densely and solved directly. In the second, it is stored in compressed sparse row (CSR) format and solved by the conjugate gradient (CG) method, with an optional Jacobi or incomplete Cholesky (IC(0)) preconditioner. The sparse storage, CG and both preconditioners are written in the package itself; SciPy is used only as a reference in the benchmark. The matrix-vector product and the two triangular solves of IC(0), which take most of the solve time, also have C++ implementations that are called from Python through pybind11.
+Two solution paths are provided. In the first, the stiffness matrix is stored densely and solved directly. In the second, it is stored in compressed sparse row (CSR) format and solved by the conjugate gradient (CG) method, with an optional Jacobi or incomplete Cholesky (IC(0)) preconditioner. The sparse storage, CG and both preconditioners are written in the package itself; SciPy is used only as a reference in the benchmark. The matrix-vector product, the two triangular solves of IC(0) and the construction of the IC(0) factor also have C++ implementations that are called from Python through pybind11.
 
 The package was verified through a mesh convergence study against an exact elasticity solution. The L2 norm measures the error in displacement and the energy norm measures the error in strain. The measured convergence rates were 3.03 in the L2 norm and 2.00 in the energy norm. These match the theoretical rates of 3 and 2 for quadratic elements.
 
@@ -74,33 +74,39 @@ The preconditioner M = L L<sup>T</sup> is never formed. It is applied to a resid
 
 ## C++ kernels
 
-The three loops that run in every CG iteration are also written in C++ (`cpp/kernels.cpp`): the CSR matrix-vector product and the forward and backward triangular solves of IC(0). They are compiled into the module `fesolver._kernels` with pybind11 (`cpp/bindings.cpp`). Each kernel receives the addresses of the NumPy arrays that already hold the CSR matrix and the vector, so no data is copied when Python calls it, and the result is returned as a new NumPy array. The CSR arrays are stored as 64-bit integers and 64-bit floats, which are the types the kernels read; any other type would be converted first, which costs a copy on every call.
+Six kernels are written in C++ (`cpp/kernels.cpp`) and compiled into the module `fesolver._kernels` with pybind11 (`cpp/bindings.cpp`). Three of them run in every CG iteration: the CSR matrix-vector product and the forward and backward triangular solves of IC(0). The other three build the IC(0) preconditioner once, before the loop: they extract the lower triangle of K<sub>ff</sub>, compute the incomplete factor L and form L<sup>T</sup>. With `backend="cpp"`, the preconditioner is therefore both built and applied in compiled code. The CG loop itself, with its dot products and vector updates, still runs in Python and NumPy.
 
-The kernels are selected with `backend="cpp"` in `cg` and `sparse_solve`. The default is `backend="python"`, and the Python versions are kept as a readable reference: the tests check the two against each other. The same benchmark was run with both backends on the same grids. The table below is from the second of two runs; on the largest grid the first run was disturbed by other work on the machine, which the stage check flagged.
+Each kernel receives the addresses of the NumPy arrays that already hold the CSR matrix and the vector, so no data is copied when Python calls it, and the results are written into new NumPy arrays. The CSR arrays are stored as 64-bit integers and 64-bit floats, which are the types the kernels read. An array of any other type, or one that is not contiguous in memory, is converted first, which costs a copy. The number of entries in the lower triangle and in the transpose is not known in advance, so each is built in two passes. The first pass counts the entries in each row and fills the row pointer, the wrapper then allocates NumPy arrays of the right size, and the second pass fills them. The factorisation overwrites its input, so its wrapper copies the values first and the caller's matrix is left unchanged. Every wrapper checks that the CSR arrays and the vectors have consistent lengths and raises `ValueError` otherwise, instead of reading past the end of an array.
 
-| Grid     | Free DOFs | CG (s) | CG, Jacobi (s) | CG, IC(0) (s) | IC(0) speed-up over Python | IC(0) time / SciPy time |
-|----------|-----------|--------|----------------|---------------|----------------------------|-------------------------|
-| 16 x 4   | 448       | 0.0034 | 0.0041         | 0.027         | 4.2x                       | 35                      |
-| 32 x 8   | 1,664     | 0.012  | 0.016          | 0.109         | 6.4x                       | 37                      |
-| 64 x 16  | 6,400     | 0.073  | 0.087          | 0.486         | 10.3x                      | 21                      |
-| 128 x 32 | 25,088    | 1.51   | 1.52           | 2.26          | 16.9x                      | 13                      |
+The kernels are selected with `backend="cpp"` in `cg` and `sparse_solve`. The default is `backend="python"`, and the Python versions are kept as a readable reference: the tests check the two against each other. The benchmark was run with both backends on the same grids in a single run. On every grid, the timed stages add up to between 0.96 and 1.10 of the measured solve time.
 
-| Grid     | Matvec, Python (s) | Matvec, C++ (s) | Speed-up | Forward + backward, Python (s) | Forward + backward, C++ (s) | Speed-up |
-|----------|--------------------|-----------------|----------|--------------------------------|-----------------------------|----------|
-| 16 x 4   | 5.2e-4             | 6.3e-6          | 82x      | 2.1e-3                         | 1.1e-5                      | 194x     |
-| 32 x 8   | 1.9e-3             | 1.5e-5          | 122x     | 8.1e-3                         | 3.6e-5                      | 225x     |
-| 64 x 16  | 7.2e-3             | 5.9e-5          | 121x     | 3.3e-2                         | 1.4e-4                      | 232x     |
-| 128 x 32 | 2.8e-2             | 2.6e-4          | 108x     | 1.3e-1                         | 5.8e-4                      | 229x     |
+| Grid     | Free DOFs | CG (s) | CG, Jacobi (s) | CG, IC(0) (s) | Python CG, IC(0) (s) | IC(0) speed-up over Python | IC(0) time / SciPy time |
+|----------|-----------|--------|----------------|---------------|----------------------|----------------------------|-------------------------|
+| 16 x 4   | 448       | 0.0034 | 0.0041         | 0.0013        | 0.110                | 84x                        | 1.9                     |
+| 32 x 8   | 1,664     | 0.012  | 0.016          | 0.0060        | 0.716                | 119x                       | 1.9                     |
+| 64 x 16  | 6,400     | 0.076  | 0.087          | 0.033         | 5.13                 | 154x                       | 1.4                     |
+| 128 x 32 | 25,088    | 1.53   | 1.54           | 0.337         | 38.4                 | 114x                       | 1.9                     |
 
-**Kernels.** Per call, the matrix-vector product is about 100 times faster in C++ and the pair of triangular solves about 200 times faster.
+| Grid     | Factorisation, Python (s) | Transpose, Python (s) | Lower triangle, C++ (s) | Factorisation, C++ (s) | Transpose, C++ (s) | Set-up speed-up |
+|----------|---------------------------|-----------------------|-------------------------|------------------------|--------------------|-----------------|
+| 16 x 4   | 0.0197                    | 0.00428               | 8.4e-6                  | 4.8e-4                 | 7.2e-6             | 49x             |
+| 32 x 8   | 0.0875                    | 0.0208                | 3.4e-5                  | 2.0e-3                 | 3.0e-5             | 52x             |
+| 64 x 16  | 0.367                     | 0.0925                | 1.3e-4                  | 8.3e-3                 | 1.1e-4             | 54x             |
+| 128 x 32 | 1.50                      | 0.419                 | 1.3e-3                  | 0.0336                 | 1.3e-3             | 53x             |
 
-**Whole solve.** CG with IC(0) is 16.9 times faster on the largest grid. The speed-up grows with the grid, because the one-off cost of building the preconditioner is a smaller share of the time on larger problems. The limit can be estimated before the run from the stage breakdown above: about 6% of the Python solve time was spent outside the two kernels, mostly on building the preconditioner. Even if the kernels took no time at all, the solve could then be at most about 1 / 0.06 ≈ 17 times faster (Amdahl's law). The measured 16.9 times is at that limit.
+**Kernels.** Per call, the matrix-vector product is about 100 times faster in C++ (63 to 122 times over the four grids) and the pair of triangular solves about 200 times faster (170 to 234 times). On the largest grid, one matrix-vector product takes 0.0289 s in Python and 2.4e-4 s in C++, and one forward and backward solve takes 0.131 s against 5.7e-4 s.
 
-**Where the time goes now.** On the largest grid, the IC(0) factorisation and the transpose, both still in Python, take 1.93 s of the 2.26 s. The 224 iterations of C++ kernels take about 0.19 s. As a result, plain CG (1.51 s) is now faster than CG with IC(0), which is the reverse of the pure-Python result. The factorisation is the next candidate for C++.
+**Set-up.** Building the IC(0) preconditioner is about 50 times faster in C++ on every grid. On the largest grid it falls from 1.92 s to 0.036 s, almost all of which is the factorisation.
 
-**Against SciPy.** SciPy's sparse direct solve is still faster, by a factor of 13 on the largest grid, against about 215 with the pure-Python kernels.
+**Whole solve.** CG with IC(0) is 114 times faster than the pure-Python version on the largest grid (38.4 s against 0.337 s). The speed-up does not grow steadily with the grid size: it is 84, 119, 154 and 114 times on the four grids.
 
-**Agreement.** The C++ triangular solves give bit-identical results to the Python ones. The C++ matrix-vector product adds the terms of each row in order, whereas NumPy's dot product may add them in a different order, so single products can differ by about 1e-16. Over hundreds of CG iterations such differences can move the stopping point by one iteration; in this benchmark the iteration counts were identical on every grid, and every solution agrees with SciPy to 2e-11 or better.
+**Why the set-up was moved.** In an earlier version, only the three kernels used inside the loop were in C++, and the solve on the largest grid was 16.9 times faster. That was the limit predicted beforehand by Amdahl's law: about 6% of the Python solve time was spent outside those kernels, mostly on building the preconditioner, so the solve could be at most about 1 / 0.06 ≈ 17 times faster. In that version, the factorisation and the transpose, still in Python, took 1.93 s of the 2.26 s, and plain CG (1.51 s) was faster than CG with IC(0). Moving the set-up to C++ removed that limit.
+
+**Where the time goes now.** On the largest grid, CG with IC(0) takes 224 iterations. The triangular solves take 38% of the time, the matrix-vector products 16% and the set-up 11%. The remaining 35% is CG's own vector arithmetic in NumPy (dot products, norms and vector updates), which is now the largest cost outside the kernels. CG with IC(0) is about 4.5 times faster than plain CG (0.337 s against 1.53 s), so the preconditioner again saves time as well as iterations.
+
+**Against SciPy.** SciPy's sparse direct solve is still faster, by a factor of 1.9 on the largest grid. The gap was about 215 with the pure-Python kernels and 13 when only the per-iteration kernels were in C++.
+
+**Agreement.** The C++ triangular solves give bit-identical results to the Python ones, and the C++ lower triangle and transpose give identical arrays. The C++ matrix-vector product and factorisation add terms in a different order from the Python versions, so individual values can differ in the last digits. Over hundreds of CG iterations such differences can move the stopping point by one iteration. In this benchmark the iteration counts were identical on every grid, and every solution agrees with SciPy to 2e-11 or better.
 
 ## Usage
 
@@ -184,7 +190,7 @@ pip install -e ".[dev]"
 
 The `dev` extra installs pytest and SciPy. SciPy is needed only for the benchmark. After any change to the C++ files, run `pip install -e .` again: an editable install picks up Python changes automatically, but the C++ must be recompiled.
 
-The kernels can also be checked on their own, without Python, on three hand-worked 3 x 3 examples (expected output `2 1 2`, `2 7 23` and `1.1 -0.2 0.4`). With MinGW g++ under Git Bash on Windows, add `-static`, so that the program does not pick up a mismatched C++ runtime:
+The kernels can also be checked on their own, without Python. `cpp/test_kernels.cpp` runs 19 checks on hand-worked examples. These include an IC(0) factor compared with the Python one, a tridiagonal matrix for which IC(0) equals the exact Cholesky factor, a breakdown, and the transpose. Each check prints PASS or FAIL, and the last line is `ALL PASS`. With MinGW g++ under Git Bash on Windows, add `-static`, so that the program does not pick up a mismatched C++ runtime:
 
 ```bash
 cd cpp
@@ -192,7 +198,7 @@ g++ -O2 -Wall -Wextra -std=c++17 kernels.cpp test_kernels.cpp -o test_kernels
 ./test_kernels
 ```
 
-The test suite contains 165 tests and is run from the repository root:
+The test suite contains 198 tests and is run from the repository root:
 
 ```bash
 pytest
@@ -216,10 +222,10 @@ fe-solver/
 ├── setup.py             builds the C++ module fesolver._kernels
 ├── README.md
 ├── cpp/
-│   ├── kernels.hpp      declarations of the three kernels
-│   ├── kernels.cpp      CSR matvec and the forward and backward triangular solves
-│   ├── bindings.cpp     pybind11 wrappers taking and returning NumPy arrays
-│   └── test_kernels.cpp standalone check on hand-worked examples
+│   ├── kernels.hpp      declarations of the C++ kernels
+│   ├── kernels.cpp      matvec, triangular solves, lower triangle, IC(0) and transpose
+│   ├── bindings.cpp     pybind11 wrappers with input checks, taking and returning NumPy arrays
+│   └── test_kernels.cpp standalone checks on hand-worked examples
 ├── docs/
 │   ├── images/          figures used in this README
 │   └── theory.md        derivation of the method
@@ -242,7 +248,7 @@ fe-solver/
 │       ├── base.py      abstract element base class
 │       ├── quad8.py     8-node serendipity quadrilateral
 │       └── cst.py       constant strain triangle
-└── tests/               165 tests
+└── tests/               198 tests
 ```
 
 Library code is kept in `fesolver/`, whereas problem-specific scripts are kept in `examples/`.
@@ -257,7 +263,7 @@ The full derivation is given in [docs/theory.md](docs/theory.md).
 
 - The analysis is 2D plane stress only: linear elastic, isotropic and small strain.
 - Only the Quad8 and CST elements are available, with one element type per mesh.
-- Only the matrix-vector product and the triangular solves have C++ versions. The CSR build, partitioning, IC(0) factorisation and transpose are pure Python, and the factorisation now takes most of the C++ IC(0) solve time. SciPy's compiled direct solver is still faster (see the benchmark).
+- The CG loop and its vector arithmetic run in Python and NumPy and take about a third of the C++ IC(0) solve time. The CSR build and partitioning are pure Python. SciPy's compiled direct solver is still about twice as fast (see the benchmark).
 - Nothing runs in parallel: every kernel runs on a single core.
 - The sparse path does not check for rigid-body modes. An under-constrained model is not detected: CG does not converge and a warning is raised.
 - IC(0) can break down for some symmetric positive definite matrices. A breakdown is detected and reported, but no diagonal shift is applied.
