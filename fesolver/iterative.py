@@ -6,19 +6,19 @@ from types import SimpleNamespace
 
 def cg(K,b,preconditioner = None,x0 = None,tol = 1e-8,max_iter = None,backend = "python") :  
     """Solve K x = b by the preconditioned conjugate gradient method.
- 
+
     K must be symmetric positive definite, as the reduced stiffness matrix
     K_ff is once the supports remove every rigid-body mode. Each iteration
     needs one matrix-vector product and one application of the
     preconditioner, so K is never factorised or stored densely.
- 
+
     The preconditioner is set up once before the loop. Jacobi takes the
     inverse of the diagonal of K. IC(0) builds the incomplete Cholesky
     factor L and its transpose, and is then applied as a forward solve
     with L followed by a backward solve with L^T. M = L L^T is never formed.
- 
+
     The iteration stops when the relative residual |r| / |b| falls to tol.
- 
+
     Parameters
     ----------
     K : CSR
@@ -34,12 +34,15 @@ def cg(K,b,preconditioner = None,x0 = None,tol = 1e-8,max_iter = None,backend = 
     max_iter : int, optional
         Largest number of iterations. Defaults to 10 * n.
     backend : {"python", "cpp"}, optional
-        Which kernels run the matrix-vector products and the IC(0)
-        triangular solves: the pure-Python CSR methods or the compiled
-        C++ versions in fesolver._kernels. Both do the same arithmetic,
-        but floating-point sums can be ordered differently, so the iteration
-        count may differ by one; otherwise only the run time differs.
- 
+        Which kernels run the matrix-vector products and the IC(0) set-up
+        and triangular solves: the pure-Python CSR methods or the compiled
+        C++ versions in fesolver._kernels. The IC(0) set-up is the lower
+        triangle of K, the incomplete factorisation and the transpose.
+        Both backends do the same arithmetic, but floating-point sums can
+        be ordered differently, so the last digits of the factor and the
+        iteration count may differ by one; otherwise only the run time
+        differs. Defaults to "python".
+
     Returns
     -------
     x : ndarray, shape (n,)
@@ -48,15 +51,15 @@ def cg(K,b,preconditioner = None,x0 = None,tol = 1e-8,max_iter = None,backend = 
         Relative residual at the start and after each iteration, so its
         length is the number of iterations plus one. With x0 = 0 the first
         entry is 1.
- 
+
     Raises
     ------
     ValueError
-        If backend is not "python" or "cpp";if b is all zeros; for 
-        "jacobi", if the diagonal has the wrong length or any entry that 
-        is zero, negative or NaN; for "ic0", if the factorisation breaks 
+        If backend is not "python" or "cpp"; if b is all zeros; for
+        "jacobi", if the diagonal has the wrong length or any entry that
+        is zero, negative or NaN; for "ic0", if the factorisation breaks
         down (a zero, negative or NaN diagonal entry of L).
-        
+
     Warns
     -----
     UserWarning

@@ -120,11 +120,16 @@ PYBIND11_MODULE(_kernels,m)
     m.doc() = R"pbdoc(
             C++ kernels for the sparse solver.
 
-            Triangular solves for the IC(0) preconditioner and the CSR
-            matrix-vector product, called from Python through pybind11.
-            Arrays are read in place: index arrays must be int64 and value
-            arrays float64, or pybind11 converts them, which costs a copy.
-            )pbdoc"; 
+            The CSR matrix-vector product, the IC(0) set-up (lower
+            triangle, incomplete factorisation and transpose) and the
+            forward and backward triangular solves, called from Python
+            through pybind11. Arrays are read in place: index arrays must
+            be int64 and value arrays float64, or pybind11 converts them,
+            which costs a copy. incomplete_cholesky copies the values
+            first, so the caller's array is unchanged. Every function
+            checks that the CSR arrays and vectors have consistent
+            lengths and raises ValueError if not.
+            )pbdoc";
     m.def("lower_triangle", &lower_triangle_py, py::arg("indptr"), py::arg("indices"),
             py::arg("data"),
             R"pbdoc(

@@ -109,8 +109,9 @@ def sparse_solve(K,F,fixed_dofs,fixed_values = None, preconditioner = None, back
         Preconditioner for cg. None gives plain CG; "ic0" usually needs
         far fewer iterations than "jacobi". Defaults to None.
     backend : {"python", "cpp"}, optional
-        Passed to cg: "cpp" runs the matrix-vector products and the
-        IC(0) triangular solves in compiled C++. Defaults to "python".
+        Passed to cg: "cpp" runs the matrix-vector products, the IC(0)
+        set-up and the IC(0) triangular solves in compiled C++.
+        Defaults to "python".
 
     Returns
     -------
